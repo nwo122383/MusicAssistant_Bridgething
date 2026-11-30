@@ -2,7 +2,8 @@
 
 Beta: **0.2.0-beta.2**, Android 12/API 31 or newer.
 [Download the signed APK](https://github.com/nwo122383/MusicAssistant_Bridgething/releases/download/v0.1.8-beta.2/carthing-phone-player-v0.2.0-beta.2.apk)
-from the [opt-in beta release](https://github.com/nwo122383/MusicAssistant_Bridgething/releases/tag/v0.1.8-beta.2).
+from the [GitHub beta release](https://github.com/nwo122383/MusicAssistant_Bridgething/releases/tag/v0.1.8-beta.2).
+Download and install it manually; no signup or beta-program enrollment is required.
 The normal BridgeThing store catalog remains on stable 0.1.7.
 
 This optional Android app supplies a native phone speaker for Music Assistant.

@@ -12,11 +12,13 @@ A Music Assistant controller for Spotify Car Thing running BridgeThing.
 
 **Latest stable release: 0.1.7.** [Stable upgrade notes](docs/releases/v0.1.7.md).
 
-**Opt-in beta: 0.1.8-beta.2**, with the optional **CarThing Phone Player
+**Beta: 0.1.8-beta.2, available by manual download from GitHub**, with the optional **CarThing Phone Player
 0.2.0-beta.2** Android APK. [Beta downloads](https://github.com/nwo122383/MusicAssistant_Bridgething/releases/tag/v0.1.8-beta.2)
 and [beta setup, changes, and known limitations](docs/releases/v0.1.8-beta.2.md).
-The normal BridgeThing store source stays on stable 0.1.7; updating the source
-does not opt you into this beta.
+To try the beta, download its ZIP from GitHub and import it into BridgeThing.
+Install the optional APK only if you want phone audio playback. No signup or
+beta-program enrollment is required. The normal BridgeThing store source stays
+on stable 0.1.7 and does not automatically install the beta.
 
 ## Requirements
 

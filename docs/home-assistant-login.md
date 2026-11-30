@@ -1,6 +1,7 @@
 # Home Assistant Browser Sign-In
 
-Available in the opt-in **0.1.8-beta.1** ZIP, not the stable 0.1.7 store download.
+Available in the beta ZIP downloaded manually from GitHub (0.1.8-beta.1 and
+later), not the stable 0.1.7 store download. No beta signup is required.
 It changes controller authentication; the optional native phone audio player
 has its own one-time HA sign-in. See the [phone-player guide](../phone-player/README.md).
 

@@ -4,8 +4,9 @@ The Car Thing controller and the Android phone player have separate connections.
 Recovering control must not restart working audio, change the selected speaker,
 create a new phone identity, or replay the last playback command.
 
-These behaviors are available in the opt-in 0.1.8-beta.2 ZIP and optional
-0.2.0-beta.2 APK. The normal store catalog remains on stable 0.1.7.
+These behaviors are available in the 0.1.8-beta.2 ZIP and optional 0.2.0-beta.2
+APK, downloaded manually from GitHub. No beta signup or enrollment is required.
+The normal store catalog remains on stable 0.1.7.
 
 ## Controller Behavior
 
