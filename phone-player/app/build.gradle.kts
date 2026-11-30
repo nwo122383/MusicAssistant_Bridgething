@@ -6,8 +6,8 @@ android {
         applicationId = "com.carthing.phoneplayer"
         minSdk = 31
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.2.0-beta.1"
+        versionCode = 5
+        versionName = "0.2.0-beta.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { buildConfig = true }

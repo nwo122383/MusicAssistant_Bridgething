@@ -2,6 +2,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "re
 import {
   Album,
   ArrowLeft,
+  Bluetooth,
   CircleAlert,
   Disc3,
   Heart,
@@ -24,6 +25,7 @@ import {
   SkipBack,
   SkipForward,
   Speaker,
+  Smartphone,
   Sun,
   Trash2,
   Volume2,
@@ -31,6 +33,8 @@ import {
 import { useHardware } from "./hooks/useHardware";
 import { usePlayerVolume } from "./hooks/usePlayerVolume";
 import { PlayersView } from "./components/PlayersView";
+import { PhoneConnectionDialog, type PhonePickerHandle } from "./components/PhoneConnectionDialog";
+import { recoveryStatus, type RecoveryStatus } from "./lib/phoneConnection";
 import {
   applyBridgeThingBrightness,
   connectBridgeThingPhoneVolume,
@@ -367,6 +371,11 @@ export default function App() {
   const lastResponseRevision = useRef(0);
   const lastBluetoothReconnect = useRef(0);
   const gatewayConnected = useRef<boolean | undefined>(undefined);
+  const [gatewayStatus, setGatewayStatus] = useState<boolean>();
+  const [phonePickerOpen, setPhonePickerOpen] = useState(false);
+  const [phonePickerPrompt, setPhonePickerPrompt] = useState(false);
+  const phonePicker = useRef<PhonePickerHandle>(null);
+  const phonePromptDismissed = useRef(false);
   const startupTrace = useRef<StartupTrace | null>(null);
   if (!startupTrace.current) startupTrace.current = new StartupTrace();
   const connectionStateRef = useRef<ConnectionState>("idle");
@@ -377,6 +386,22 @@ export default function App() {
   const voiceIntentHandlerRef = useRef<(intent: VoiceIntent) => void>(() => undefined);
 
   const activePlayer = currentPlayer(players, activePlayerId, phoneVolumePlayerId);
+  const gatewayRequired = isBridgeThingRuntime(sideBySide) && !!config.transport && config.transport !== "direct";
+  const configured = !!connectionTarget(config);
+  const recovery = recoveryStatus({ gatewayRequired, gateway: gatewayStatus, state: connection,
+    selectedPlayerId: activePlayerId, phonePlayerId: phoneVolumePlayerId, playerAvailable: !!activePlayer });
+  const showRecovery = configured && recovery.kind !== "ready" && view !== "settings";
+  const closePhonePicker = useCallback(() => {
+    phonePromptDismissed.current = gatewayConnected.current === false;
+    setPhonePickerOpen(false);
+  }, []);
+  const openPhonePicker = useCallback(() => { setPhonePickerPrompt(false); setPhonePickerOpen(true); }, []);
+  useEffect(() => {
+    if (gatewayStatus === true) { phonePromptDismissed.current = false; return; }
+    if (!gatewayRequired || !configured || gatewayStatus !== false || phonePickerOpen || phonePromptDismissed.current || view === "settings" || aiRadioSwitch) return;
+    const timer = window.setTimeout(() => { setPhonePickerPrompt(true); setPhonePickerOpen(true); }, 2000);
+    return () => window.clearTimeout(timer);
+  }, [gatewayRequired, configured, gatewayStatus, phonePickerOpen, view, aiRadioSwitch]);
   phoneVolumeRoute.current = !volumeControl && !!phoneVolumePlayerId && activePlayer?.player_id === phoneVolumePlayerId;
   const activeQueue =
     queues.find((queue) => queue.queue_id === activePlayer?.player_id) ??
@@ -950,6 +975,7 @@ export default function App() {
     void subscribeBridgeThingBluetooth((connected) => {
       const previous = gatewayConnected.current;
       gatewayConnected.current = connected;
+      setGatewayStatus(connected);
       if (previous !== connected) startupTrace.current!.mark(connected ? "gateway_connected" : "gateway_disconnected");
       const nextConfig = configRef.current;
       if (!connectionTarget(nextConfig) || !nextConfig.transport || nextConfig.transport === "direct") return;
@@ -1005,12 +1031,12 @@ export default function App() {
       const lastReload = Number(window.sessionStorage.getItem(AUTO_RELOAD_STORAGE_KEY) || "0");
       if (!shouldReloadBridgeApp({ now, lastReload, lastHealthy: lastSuccessfulContact.current,
         gatewayConnected: gatewayConnected.current === true, configured: !!connectionTarget(configRef.current),
-        state: connectionStateRef.current, editingSettings: view === "settings" })) return;
+        state: connectionStateRef.current, editingSettings: view === "settings" || phonePickerOpen })) return;
       window.sessionStorage.setItem(AUTO_RELOAD_STORAGE_KEY, String(now));
       window.location.reload();
     }, 10_000);
     return () => window.clearInterval(watchdog);
-  }, [sideBySide, view]);
+  }, [sideBySide, view, phonePickerOpen]);
 
   useEffect(() => {
     if (!sideBySide || !isLocalRelayUrl(config.serverUrl)) return;
@@ -1255,18 +1281,17 @@ export default function App() {
           if (aiRadioStarting.current) return;
           aiRadioStarting.current = true;
           startingAiRadio = true;
-          const status = await client.command<{ sessions: Array<{ session_id: string; status: string }> }>("ai_radio/status");
-          const running = status.sessions.filter((session) => session.status === "running");
-          if (running.length && !options.replaceAiRadio) {
+          showNotice(`Starting ${primaryMedia.name}...`);
+          const started = await client.startAiRadio(
+            decodeURIComponent(primaryMedia.uri.split("/show/")[1] || ""),
+            freshPlayer.player_id,
+            queueId,
+            options.replaceAiRadio,
+          );
+          if (!started) {
             setAiRadioSwitch({ media: primaryMedia, player: freshPlayer });
             return;
           }
-          for (const session of running) await client.command("ai_radio/stop", { session_id: session.session_id });
-          showNotice(`Starting ${primaryMedia.name}...`);
-          await client.command("ai_radio/start", {
-            station_id: decodeURIComponent(primaryMedia.uri.split("/show/")[1] || ""),
-            player_id_override: freshPlayer.player_id,
-          });
         } else await client.command("player_queues/play_media", {
           queue_id: queueId,
           media: Array.isArray(media) ? media.map((item) => item.uri) : media.uri,
@@ -1619,17 +1644,18 @@ export default function App() {
   };
 
   useHardware({
-    dialLeft: () => (view === "players" && !volumeControl ? scrollPlayers(-72) : view === "queue" ? selectQueueDelta(-1) : changeVolume(-2)),
-    dialRight: () => (view === "players" && !volumeControl ? scrollPlayers(72) : view === "queue" ? selectQueueDelta(1) : changeVolume(2)),
-    dialPress: () => (view === "queue" ? playSelectedQueueItem() : void playerCommand("play_pause")),
-    presetPress: pressPreset,
-    presetLongPress: savePreset,
+    dialLeft: () => phonePickerOpen ? phonePicker.current?.move(-1) : (view === "players" && !volumeControl ? scrollPlayers(-72) : view === "queue" ? selectQueueDelta(-1) : changeVolume(-2)),
+    dialRight: () => phonePickerOpen ? phonePicker.current?.move(1) : (view === "players" && !volumeControl ? scrollPlayers(72) : view === "queue" ? selectQueueDelta(1) : changeVolume(2)),
+    dialPress: () => phonePickerOpen ? phonePicker.current?.select() : (view === "queue" ? playSelectedQueueItem() : void playerCommand("play_pause")),
+    presetPress: slot => { if (!phonePickerOpen) pressPreset(slot); },
+    presetLongPress: slot => { if (!phonePickerOpen) savePreset(slot); },
     back: () => {
-      if (fullPlayer) setPlayerFullscreen(false);
+      if (phonePickerOpen) closePhonePicker();
+      else if (fullPlayer) setPlayerFullscreen(false);
       else if (sideBySide && view === "now") returnToNocturne();
       else setView("now");
     },
-    settings: () => setView("settings"),
+    settings: () => { if (phonePickerOpen) closePhonePicker(); setView("settings"); },
   });
 
   const openQueueView = () => {
@@ -1663,8 +1689,17 @@ export default function App() {
   const artworkBase = config.transport === "webrtc" ? REMOTE_ARTWORK_BASE : config.serverUrl;
   const ambientArtwork = useArtworkUrl(imageUrl(artworkBase, itemImage(currentItem), 256, artworkCacheKey(currentItem)));
   return (
-    <main className={`device-shell${fullPlayer ? " player-fullscreen" : ""}`} data-display-size={displaySize} data-now-playing-text-size={nowPlayingTextSize}>
+    <main className={`device-shell${fullPlayer ? " player-fullscreen" : ""}${showRecovery ? " has-recovery" : ""}`} data-display-size={displaySize} data-now-playing-text-size={nowPlayingTextSize}>
       <div className="ambient" style={{ backgroundImage: ambientArtwork ? `url(${ambientArtwork})` : undefined }} />
+      {showRecovery && <div className="connection-recovery-bar" role="status">
+        {recovery.kind === "phone" || recovery.kind === "checking" ? <Bluetooth size={20} /> : recovery.kind === "audio" ? <Smartphone size={20} /> : <CircleAlert size={20} />}
+        <span>{recovery.title}</span>
+        <button disabled={recovery.kind === "server" && connection === "connecting"} onClick={() => {
+          if (recovery.kind === "phone" || recovery.kind === "checking") openPhonePicker();
+          else if (recovery.kind === "audio" || recovery.kind === "player") setView("players");
+          else void connect(configRef.current);
+        }}>{recovery.kind === "phone" || recovery.kind === "checking" ? "Connect phone" : recovery.kind === "audio" || recovery.kind === "player" ? "Players" : connection === "connecting" ? "Connecting..." : "Retry MA"}</button>
+      </div>}
 
       <section className="content">
         {view === "now" && <button className="player-fullscreen-toggle" aria-label={fullPlayer ? "Show navigation" : "Expand player"} title={fullPlayer ? "Show navigation" : "Expand player"} aria-pressed={fullPlayer} onClick={() => setPlayerFullscreen(current => !current)}>{fullPlayer ? <Minimize2 size={19} /> : <Maximize2 size={19} />}</button>}
@@ -1728,6 +1763,7 @@ export default function App() {
           <SettingsView
             config={config}
             state={connection}
+            recovery={recovery}
             error={error}
             presets={presets}
             displaySize={displaySize}
@@ -1744,6 +1780,7 @@ export default function App() {
             }}
             onBrightness={updateBrightness}
             onConnect={(next, credentials) => void connect(next, credentials)}
+            onPhones={isBridgeThingRuntime(sideBySide) ? openPhonePicker : undefined}
             onClearPreset={(slot) => {
               const next = presets.filter((preset) => preset.slot !== slot);
               setPresets(next);
@@ -1778,6 +1815,9 @@ export default function App() {
           </div>
         </div>
       )}
+      {phonePickerOpen && <PhoneConnectionDialog ref={phonePicker} gateway={gatewayStatus} state={connection} status={recovery} initialPrompt={phonePickerPrompt}
+        onClose={closePhonePicker} onRetry={() => { if (connection !== "connecting") void connect(configRef.current); }}
+        onPlayers={() => { closePhonePicker(); setView("players"); }} />}
       {notice && <div className="notice">{notice}</div>}
       {!volumeControl && (volumePreview ?? playerVolume.volume) !== undefined && <VolumeOverlay volume={(volumePreview ?? playerVolume.volume)!} />}
     </main>
@@ -1797,11 +1837,13 @@ function VolumeOverlay({ volume }: { volume: number }) {
   );
 }
 
-function ConnectionBadge({ state }: { state: ConnectionState }) {
+function ConnectionBadge({ state, status }: { state: ConnectionState; status?: RecoveryStatus }) {
+  const phone = status?.kind === "phone" || status?.kind === "checking";
+  const audio = status?.kind === "audio" || status?.kind === "player";
   return (
     <div className={`connection ${state}`} title={`Music Assistant: ${state}`}>
-      {state === "connecting" ? <LoaderCircle className="spin" size={15} /> : state === "connected" ? <Link2 size={15} /> : <CircleAlert size={15} />}
-      <span>{state === "connected" ? "ON" : state === "error" ? "MA error" : state}</span>
+      {phone ? <Bluetooth size={15} /> : audio ? <Speaker size={15} /> : state === "connecting" ? <LoaderCircle className="spin" size={15} /> : state === "connected" ? <Link2 size={15} /> : <CircleAlert size={15} />}
+      <span>{phone ? status?.kind === "checking" ? "Checking phone" : "Phone offline" : audio ? "Player offline" : state === "connected" ? "ON" : state === "error" ? "MA error" : state}</span>
     </div>
   );
 }
@@ -1988,9 +2030,11 @@ function QueueView({ items, current, currentIndex, lockedIndex, selectedIndex, s
   );
 }
 
-function SettingsView({ config, state, error, presets, displaySize, nowPlayingTextSize, brightness, brightnessAvailable, onConnect, onClearPreset, onDisplaySize, onNowPlayingTextSize, onBrightness }: {
+function SettingsView({ config, state, recovery, error, presets, displaySize, nowPlayingTextSize, brightness, brightnessAvailable, onConnect, onPhones, onClearPreset, onDisplaySize, onNowPlayingTextSize, onBrightness }: {
   config: ConnectionConfig; state: ConnectionState; error: string; presets: Preset[]; displaySize: DisplaySize; nowPlayingTextSize: NowPlayingTextSize; brightness: BrightnessPreference; brightnessAvailable: boolean;
   onConnect: (config: ConnectionConfig, credentials?: { username: string; password: string }) => void;
+  onPhones?: () => void;
+  recovery: RecoveryStatus;
   onClearPreset: (slot: number) => void;
   onDisplaySize: (size: DisplaySize) => void;
   onNowPlayingTextSize: (size: NowPlayingTextSize) => void;
@@ -2020,7 +2064,7 @@ function SettingsView({ config, state, error, presets, displaySize, nowPlayingTe
     <div className="page settings-page">
       <div className="page-heading">
         <div><h2>Connection and presets</h2><p>Music Assistant or Home Assistant setup</p></div>
-        <ConnectionBadge state={state} />
+        <div className="connection-heading-actions">{onPhones && <button onClick={onPhones}><Bluetooth size={18} /> Phones</button>}<ConnectionBadge state={state} status={recovery} /></div>
       </div>
       <div className="settings-columns">
         <form className="connection-form" onSubmit={submit}>

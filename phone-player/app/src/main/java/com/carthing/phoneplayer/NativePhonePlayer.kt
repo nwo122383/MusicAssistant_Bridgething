@@ -1,7 +1,10 @@
 package com.carthing.phoneplayer
 
 import android.content.Context
+import android.media.AudioManager
+import android.os.SystemClock
 import android.util.Base64
+import android.util.Log
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.music_assistant.sendspin.SendspinPlayer
@@ -11,6 +14,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 import java.util.function.Consumer
+import java.util.concurrent.atomic.AtomicLong
 
 internal class NativePhonePlayer(private val context: Context, private val status: Consumer<PhonePlayerUpdate>) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -21,6 +25,8 @@ internal class NativePhonePlayer(private val context: Context, private val statu
     private val audioDispatcher = sendspinAudioDispatcher()
     private var player: io.music_assistant.sendspin.api.SendspinPlayer? = null
     @Volatile private var playerId: String? = null
+    @Volatile private var heldForInterruption = false
+    private val audioRevision = AtomicLong()
 
     fun start() {
         scope.launch {
@@ -45,6 +51,7 @@ internal class NativePhonePlayer(private val context: Context, private val statu
                 player = instance
                 scope.launch {
                     instance.state.collect { state ->
+                        if (state !is PlayerState.Connected || state.audio.phase != AudioPhase.Idle) audioRevision.incrementAndGet()
                         if (state == PlayerState.Disabled) return@collect
                         if (state is PlayerState.Connected) {
                             playerId = state.playerId
@@ -58,10 +65,16 @@ internal class NativePhonePlayer(private val context: Context, private val statu
                     instance.events.collect { event ->
                         when (event) {
                             is PlayerEvent.PlaybackStopped -> if (event.cause == StopCause.FocusLost) {
+                                heldForInterruption = true
+                                audioRevision.incrementAndGet()
                                 instance.hold(true)
                                 command("pause")
                             }
-                            PlayerEvent.FocusRegained -> instance.hold(false)
+                            PlayerEvent.FocusRegained -> {
+                                heldForInterruption = false
+                                audioRevision.incrementAndGet()
+                                instance.hold(false)
+                            }
                             is PlayerEvent.StreamStartedWhileHeld -> command("pause")
                             else -> Unit
                         }
@@ -74,8 +87,44 @@ internal class NativePhonePlayer(private val context: Context, private val statu
                     deviceName = context.getSharedPreferences("player", Context.MODE_PRIVATE).getString("player_name", "CarThing Phone") ?: "CarThing Phone",
                     codecPreference = listOf(AudioCodec.OPUS, AudioCodec.FLAC), bufferSeconds = 3, userDelayMs = 0,
                 )
+                scope.launch { monitorIdlePlayback(instance) }
             } catch (error: CancellationException) { throw error }
             catch (_: Exception) { publish(PhonePlayerUpdate("Phone player setup failed; open CarThing Phone Player and sign in")) }
+        }
+    }
+
+    private suspend fun monitorIdlePlayback(instance: io.music_assistant.sendspin.api.SendspinPlayer) {
+        val policy = IdlePlaybackRecovery()
+        val audio = context.getSystemService(AudioManager::class.java)
+        fun candidate(): PlayerState.Connected? {
+            val state = instance.state.value as? PlayerState.Connected ?: return null
+            return state.takeIf { it.audio.phase == AudioPhase.Idle && !heldForInterruption &&
+                audio.mode == AudioManager.MODE_NORMAL && !audio.isMusicActive }
+        }
+        var revision = audioRevision.get()
+        while (currentCoroutineContext().isActive) {
+            delay(5_000)
+            val now = SystemClock.elapsedRealtime()
+            val currentRevision = audioRevision.get()
+            if (currentRevision != revision) policy.observe(now, false)
+            revision = currentRevision
+            val local = candidate()
+            policy.observe(now, local != null)
+            if (local == null || !policy.shouldCheck(now)) continue
+            try {
+                val server = api.command("players/get", JSONObject().put("player_id", local.playerId)) as? JSONObject
+                val checkedAt = SystemClock.elapsedRealtime()
+                val stillIdle = candidate()?.playerId == local.playerId && audioRevision.get() == currentRevision
+                policy.observe(checkedAt, stillIdle)
+                if (!stillIdle) continue
+                val playing = server?.optString("player_id") == local.playerId && server.optBoolean("available") &&
+                    (server.optString("playback_state").ifEmpty { server.optString("state") } == "playing")
+                if (policy.confirm(checkedAt, playing)) {
+                    Log.i("CarThingPhonePlayer", "MA confirms phone playback but receiver is idle; reconnecting audio transport")
+                    config.value = config.value?.copy(endpoint = Endpoint.WebRtc(WireVersion.SPEC_1_0) { api.openTransport() })
+                }
+            } catch (error: CancellationException) { throw error }
+            catch (_: Exception) { policy.probeFailed(SystemClock.elapsedRealtime()) }
         }
     }
 

@@ -1,8 +1,8 @@
 # CarThing Phone Player
 
-Beta: **0.2.0-beta.1**, Android 12/API 31 or newer.
-[Download the signed APK](https://github.com/nwo122383/MusicAssistant_Bridgething/releases/download/v0.1.8-beta.1/carthing-phone-player-v0.2.0-beta.1.apk)
-from the [opt-in beta release](https://github.com/nwo122383/MusicAssistant_Bridgething/releases/tag/v0.1.8-beta.1).
+Beta: **0.2.0-beta.2**, Android 12/API 31 or newer.
+[Download the signed APK](https://github.com/nwo122383/MusicAssistant_Bridgething/releases/download/v0.1.8-beta.2/carthing-phone-player-v0.2.0-beta.2.apk)
+from the [opt-in beta release](https://github.com/nwo122383/MusicAssistant_Bridgething/releases/tag/v0.1.8-beta.2).
 The normal BridgeThing store catalog remains on stable 0.1.7.
 
 This optional Android app supplies a native phone speaker for Music Assistant.
@@ -30,7 +30,7 @@ adapter name does not change the actual HA ingress connection.
 ## One-Time Setup
 
 1. Pair and connect the Car Thing using stock BridgeThing. Import the
-   0.1.8-beta.1 webapp ZIP as an app update, not a firmware image.
+   0.1.8-beta.2 webapp ZIP as an app update, not a firmware image.
 2. Install the APK on the phone using Android's normal installer. Approve
    installation from that download source if prompted.
 3. Open **CarThing Phone Player**, enter the remote HA HTTPS address, and choose
@@ -106,10 +106,23 @@ The stable 0.1.7 release did not publish a helper APK. Its earlier helper source
 depended on the official MA Android app; those instructions do not describe this
 standalone beta implementation.
 
+## Beta 2 Changes
+
+The current beta builds **0.2.0-beta.2** (version code 5). It updates beta 1 and
+the earlier beta-2 development APK in place using the same signing identity.
+It adds bounded transport backpressure, guarded idle-receiver recovery, and an
+automatic-start status that verifies Android's actual device association.
+See [recovery details](../docs/connection-recovery.md#receiver-backpressure-beta-2)
+for behavior, tests, and limits. A saved automatic-start setting can remain after
+its Android authorization is gone; **Authorization required** must be resolved
+using **Enable automatic startup**, independently of BridgeThing's pairing.
+
 ## Verification
 
-The implementation passed 26 helper unit tests and 302 pinned Sendspin tests.
-Android lint completed with zero errors and 15 warnings. In-place development
+Beta 2 passes 39 helper unit tests and a fresh run of the unchanged pinned
+Sendspin engine's 302 tests. Earlier Android lint completed with zero errors
+and 15 warnings.
+In-place development
 updates retained the existing login, companion association, and speaker identity.
 
 A seven-minute screen-off cellular run with Android's simulated-unplugged battery

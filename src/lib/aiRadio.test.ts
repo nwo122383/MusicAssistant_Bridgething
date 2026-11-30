@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { MassClient } from "./MassClient";
+import { MassClient, UnsupportedCommandError } from "./MassClient";
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), close: vi.fn() }));
 vi.mock("@bridgething/client", () => ({
@@ -57,6 +57,59 @@ describe("AI Radio through Home Assistant ingress", () => {
     internal.getHaQueue.mockResolvedValue({});
     await expect(client.command("ai_radio/start", { station_id: "blues", player_id_override: "media_player.move" })).rejects.toThrow("resolve");
     expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  function modernServer() {
+    mocks.fetch.mockImplementation(async ({ request }) => {
+      const { command } = JSON.parse(new TextDecoder().decode(request.body));
+      return { ok: true, response: { response: command === "ai_radio/status"
+        ? { status: 400, body: new TextEncoder().encode("Invalid Command: ai_radio/status") }
+        : { status: 200, body: new TextEncoder().encode(JSON.stringify(command === "ai_radio/stations/list" ? [{ id: "blues" }] : null)) },
+      } };
+    });
+  }
+
+  it("recognizes an explicit missing API command through ingress, not a generic HTTP error", async () => {
+    modernServer();
+    await expect(client.command("ai_radio/status")).rejects.toBeInstanceOf(UnsupportedCommandError);
+    for (const [status, body] of [[400, "Invalid request"], [404, "Not found"], [403, "Invalid Command: ai_radio/status"]] as const) {
+      mocks.fetch.mockResolvedValueOnce({ ok: true, response: { response: { status, body: new TextEncoder().encode(body) } } });
+      await expect(client.command("ai_radio/status")).rejects.not.toBeInstanceOf(UnsupportedCommandError);
+    }
+  });
+
+  it("starts newer shows on the native MA queue behind the selected HA entity", async () => {
+    modernServer();
+    internal.getHaQueue.mockResolvedValue({ "media_player.move": { queue_id: "group-leader" } });
+    expect(await client.startAiRadio("blues", "media_player.move", "media_player.move")).toBe(true);
+    const commands = mocks.fetch.mock.calls.map(([{ request }]) => JSON.parse(new TextDecoder().decode(request.body)));
+    expect(commands).toMatchObject([
+      { command: "ai_radio/status" }, { command: "ai_radio/stations/list" },
+      { command: "player_queues/play_media", args: { queue_id: "group-leader", media: "ai_radio://radio/blues", media_type: "radio", option: "replace" } },
+    ]);
+    expect(mocks.close).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps a native phone queue without falling back to a home player", async () => {
+    modernServer();
+    await client.startAiRadio("blues", "phone", "phone");
+    const body = JSON.parse(new TextDecoder().decode(mocks.fetch.mock.calls[2][0].request.body));
+    expect(body.args.queue_id).toBe("phone");
+    expect(internal.getHaQueue).not.toHaveBeenCalled();
+  });
+
+  it.each([{}, { queue_id: "media_player.move" }, { queue_id: "" }])("does not play on an unresolved HA queue: %j", async queue => {
+    modernServer();
+    internal.getHaQueue.mockResolvedValue(queue);
+    await expect(client.startAiRadio("blues", "media_player.move", "media_player.move")).rejects.toThrow("resolve");
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not play after the connection changes during HA queue resolution", async () => {
+    modernServer();
+    internal.getHaQueue.mockImplementationOnce(async () => { client.disconnect(); return { queue_id: "old-leader" }; });
+    await expect(client.startAiRadio("blues", "media_player.move", "media_player.move")).rejects.toThrow("connection changed");
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
   });
 
   it("does not forward ingress cookies to another origin", async () => {

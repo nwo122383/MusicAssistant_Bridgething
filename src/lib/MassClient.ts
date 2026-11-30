@@ -13,10 +13,13 @@ type MassTransport = "direct" | "bridgething" | "homeassistant" | "webrtc";
 export type PlaybackSnapshot = { players: Player[]; queues: PlayerQueue[] };
 type HaIngress = { url: string; session: string; expires: number };
 
-const HA_CONNECT_TIMEOUT_MS = 30_000;
+const HA_CONNECT_TIMEOUT_MS = 45_000;
+const BRIDGE_CONNECT_TIMEOUT_MS = 30_000;
+const BRIDGE_SOCKET_OPEN_TIMEOUT_MS = 25_000;
 const HA_COMMAND_TIMEOUT_MS = 12_000;
 const HA_MASS_PLAYER_TEMPLATE = `{{ states.media_player | selectattr('attributes.mass_player_type', 'defined') | map(attribute='entity_id') | list | tojson }}`;
 const GENERIC_HA_RADIO_ARTISTS = new Set(["", "radio", "live radio", "stream", "unknown"]);
+const RETRYABLE_PHONE_READS = new Set(["players/all", "players/get", "player_queues/all", "player_queues/get", "player_queues/items"]);
 
 type Pending = {
   resolve: (value: unknown) => void;
@@ -28,6 +31,8 @@ type Pending = {
 };
 
 class ServerResponseError extends Error {}
+class CompanionRequestError extends Error {}
+export class UnsupportedCommandError extends ServerResponseError {}
 
 type TransportSocket = {
   ready?: Promise<void>;
@@ -140,7 +145,7 @@ export class MassClient {
       };
       timeout = window.setTimeout(() => {
         fail(new Error("Music Assistant did not respond"));
-      }, transport === "webrtc" ? 75_000 : 12_000);
+      }, transport === "webrtc" ? 75_000 : transport === "bridgething" ? BRIDGE_CONNECT_TIMEOUT_MS : 12_000);
 
       this.serverReady = async () => {
         if (settled || epoch !== this.connectionEpoch) return;
@@ -313,6 +318,59 @@ export class MassClient {
   async nativePlayerCommand<T = unknown>(command: string, args?: Record<string, unknown>): Promise<T> {
     if (command === "players/cmd/set_members" || command === "players/cmd/ungroup") this.haPlayerEntityMap = undefined;
     return this.protocol === "ha" ? await this.haMassCommand(command, args) as T : this.command<T>(command, args);
+  }
+
+  async startAiRadio(stationId: string, playerId: string, queueId: string, replaceRunning = false): Promise<boolean> {
+    if (!stationId || !playerId || !queueId) throw new Error("AI Radio needs a show and selected player");
+    const epoch = this.connectionEpoch;
+    const assertCurrent = () => {
+      if (epoch !== this.connectionEpoch) throw new Error("Music Assistant connection changed. Try again.");
+    };
+    let status: { sessions: Array<{ session_id: string; status: string }> };
+    try {
+      // Probe only a read operation: never fall back after a start/play was sent.
+      status = await this.command("ai_radio/status");
+    } catch (error) {
+      assertCurrent();
+      if (!(error instanceof UnsupportedCommandError)) throw error;
+      const shows = await this.command<Array<{ id: string }>>("ai_radio/stations/list");
+      assertCurrent();
+      if (!Array.isArray(shows) || !shows.some(show => show.id === stationId)) {
+        throw new Error("This AI Radio show is no longer available. Refresh the library.");
+      }
+      let nativeQueueId = queueId;
+      if (this.protocol === "ha" && queueId.startsWith("media_player.")) {
+        const response = await this.getHaQueue(queueId);
+        assertCurrent();
+        const queue = this.extractHaQueueEntry(response, queueId);
+        nativeQueueId = queue?.queue_id ?? queue?.player_id;
+        if (typeof nativeQueueId !== "string" || !nativeQueueId || nativeQueueId.startsWith("media_player.")) {
+          throw new Error("Unable to resolve the selected Music Assistant queue for AI Radio");
+        }
+      }
+      await this.nativePlayerCommand("player_queues/play_media", {
+        queue_id: nativeQueueId,
+        media: `ai_radio://radio/${stationId}`,
+        media_type: "radio",
+        option: "replace",
+      });
+      assertCurrent();
+      return true;
+    }
+    assertCurrent();
+    if (!status || !Array.isArray(status.sessions) || status.sessions.some(session =>
+      !session || typeof session.session_id !== "string" || !session.session_id || typeof session.status !== "string")) {
+      throw new Error("Music Assistant returned an invalid AI Radio status");
+    }
+    const running = status.sessions.filter(session => session.status === "running");
+    if (running.length && !replaceRunning) return false;
+    for (const session of running) {
+      await this.command("ai_radio/stop", { session_id: session.session_id });
+      assertCurrent();
+    }
+    await this.command("ai_radio/start", { station_id: stationId, player_id_override: playerId });
+    assertCurrent();
+    return true;
   }
 
   async getGroupPlayers(mapPlayback = true): Promise<GroupPlayer[]> {
@@ -525,7 +583,8 @@ export class MassClient {
     if (message.error_code) {
       this.pending.delete(id);
       clearTimeout(pending.timeout);
-      pending.reject(new ServerResponseError(String(message.details ?? message.error_code)));
+      const ResponseError = Number(message.error_code) === 12 ? UnsupportedCommandError : ServerResponseError;
+      pending.reject(new ResponseError(String(message.details ?? message.error_code)));
       return;
     }
     if (message.partial) {
@@ -1115,10 +1174,12 @@ export class MassClient {
   }
 
   private async haAiRadioCommand(command: string, args?: Record<string, unknown>): Promise<unknown> {
+    const epoch = this.connectionEpoch;
     const serviceArgs = { ...args };
     if (typeof serviceArgs.player_id_override === "string" && serviceArgs.player_id_override.startsWith("media_player.")) {
       const entityId = serviceArgs.player_id_override;
       const response = await this.getHaQueue(entityId);
+      if (epoch !== this.connectionEpoch) throw new Error("Music Assistant connection changed. Try again.");
       const queue = this.extractHaQueueEntry(response, entityId);
       const playerId = queue?.queue_id ?? queue?.player_id;
       if (typeof playerId !== "string" || playerId.startsWith("media_player.")) {
@@ -1159,6 +1220,20 @@ export class MassClient {
   }
 
   private async haMassCommand(command: string, serviceArgs?: Record<string, unknown>): Promise<unknown> {
+    const epoch = this.connectionEpoch;
+    try {
+      return await this.haMassCommandOnce(command, serviceArgs);
+    } catch (error) {
+      if (epoch !== this.connectionEpoch) throw new Error("Music Assistant connection changed");
+      if (!(error instanceof CompanionRequestError) || !RETRYABLE_PHONE_READS.has(command)) throw error;
+      // Only status reads may be repeated after an ambiguous transport failure.
+      await new Promise<void>(resolve => window.setTimeout(resolve, 500));
+      if (epoch !== this.connectionEpoch) throw new Error("Music Assistant connection changed");
+      return this.haMassCommandOnce(command, serviceArgs);
+    }
+  }
+
+  private async haMassCommandOnce(command: string, serviceArgs?: Record<string, unknown>): Promise<unknown> {
     const feature = command.startsWith("ai_radio/") ? "AI Radio"
       : /(?:set_members|ungroup|create_group_player)$/.test(command) ? "Player groups" : "Music Assistant";
     const epoch = this.connectionEpoch;
@@ -1180,11 +1255,14 @@ export class MassClient {
         redirect: "error",
       } }, { timeoutMs: 30_000 });
       assertCurrent();
-      if (!result.ok) throw new Error(`${feature} request failed through the BridgeThing companion`);
+      if (!result.ok) throw new CompanionRequestError(`${feature} request failed through the BridgeThing companion`);
       this.recordServerResponse();
       const response = result.response.response;
       if (response.status < 200 || response.status >= 300) {
         if ((response.status === 401 || response.status === 403) && this.haIngress === ingress) this.haIngress = undefined;
+        if (response.status === 400 && new TextDecoder().decode(response.body).trim() === `Invalid Command: ${command}`) {
+          throw new UnsupportedCommandError(`Music Assistant does not support ${command}`);
+        }
         throw new Error(response.status === 400 || response.status === 404
           ? `${feature} command was rejected by Music Assistant. Refresh and try again.`
           : `${feature} request failed (${response.status})`);
@@ -1779,7 +1857,7 @@ function createBridgeThingSocket(
     try {
       result = await client.net.wsOpen(
         { connectionId, url, protocols: null, headers: null },
-        { timeoutMs: 12_000 },
+        { timeoutMs: BRIDGE_SOCKET_OPEN_TIMEOUT_MS },
       );
     } finally { opening = false; }
     if (closed) { await closeRemote(); return; }

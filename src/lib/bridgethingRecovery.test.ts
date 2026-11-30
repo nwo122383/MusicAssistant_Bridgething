@@ -66,7 +66,23 @@ describe("BridgeThing gateway liveness", () => {
     expect(handler).not.toHaveBeenCalled();
     bridge.status({ connected: false });
     bridge.device();
-    expect(handler.mock.calls).toEqual([[false], [true]]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(handler.mock.calls).toEqual([[false]]);
+    stop();
+  });
+
+  it("waits for companion readiness instead of treating raw Bluetooth as ready", async () => {
+    bridge.get.mockResolvedValue({ ok: true, response: { capabilities: {} } });
+    const handler = vi.fn();
+    const stop = await subscribeBridgeThingBluetooth(handler);
+    await vi.advanceTimersByTimeAsync(0);
+    bridge.status({ connected: true });
+    bridge.device();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(handler.mock.calls.every(([ready]) => ready === false)).toBe(true);
+    bridge.get.mockResolvedValue({ ok: true, response: { capabilities: { gateway: {} } } });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(handler).toHaveBeenLastCalledWith(true);
     stop();
   });
 

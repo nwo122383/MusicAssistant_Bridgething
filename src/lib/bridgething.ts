@@ -88,18 +88,15 @@ export async function subscribeBridgeThingBluetooth(handler: BridgeThingBluetoot
     window.clearTimeout(timer);
     if (!closed) timer = window.setTimeout(() => void probe(), connected === true ? 10_000 : 2_000);
   };
-  const report = (connected: boolean) => {
+  const report = (value: boolean) => {
     revision += 1;
     if (!closed) {
-      reportState(connected);
+      if (!value) reportState(false);
+      else void probe();
       scheduleProbe();
     }
   };
   const reportState = (value: boolean) => { connected = value; if (!closed) handler(value); };
-  const unsubscribers = [
-    client.bluetooth.onStatus((status) => report(status.connected)),
-    client.bluetooth.onConnectedDevice(() => report(true)),
-  ];
   const probe = async () => {
     if (closed || probing) return;
     probing = true;
@@ -117,6 +114,10 @@ export async function subscribeBridgeThingBluetooth(handler: BridgeThingBluetoot
       scheduleProbe();
     }
   };
+  const unsubscribers = [
+    client.bluetooth.onStatus((status) => report(status.connected)),
+    client.bluetooth.onConnectedDevice(() => report(true)),
+  ];
   void probe();
   return () => {
     closed = true;

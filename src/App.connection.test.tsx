@@ -1,4 +1,4 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 
@@ -7,6 +7,9 @@ const server = vi.hoisted(() => ({
   open: false, generation: 0, responseAt: 0, revision: 0,
   bluetooth: (_connected: boolean) => {},
   config: (_change: { key: string; value: string }) => {},
+  phoneConnect: vi.fn(),
+  hardware: { dialLeft: () => {}, dialRight: () => {}, dialPress: () => {}, back: () => {},
+    settings: () => {}, presetPress: (_slot: number) => {}, presetLongPress: (_slot: number) => {} },
 }));
 vi.mock("./lib/MassClient", () => ({ MassClient: class {
   connect = server.connect;
@@ -23,7 +26,14 @@ vi.mock("./lib/MassClient", () => ({ MassClient: class {
   enablePhonePlayerDiscovery() {}
   prioritizePhonePlayer() {}
 } }));
-vi.mock("./hooks/useHardware", () => ({ useHardware: () => {} }));
+vi.mock("./hooks/useHardware", () => ({ useHardware: (handlers: typeof server.hardware) => { server.hardware = handlers; } }));
+vi.mock("./lib/phoneConnection", async original => ({
+  ...await original<typeof import("./lib/phoneConnection")>(),
+  openPhoneConnection: async (changed: (phones: Array<{ id: string; name: string }>) => void) => ({
+    refresh: async () => changed([{ id: "AA:BB:CC:DD:EE:01", name: "Pixel 10" }, { id: "AA:BB:CC:DD:EE:02", name: "Pixel 6" }]),
+    connect: server.phoneConnect, close: () => {},
+  }),
+}));
 vi.mock("./hooks/usePlayerVolume", () => ({ usePlayerVolume: () => ({ volume: undefined, changeVolume: () => {} }) }));
 vi.mock("./lib/bridgething", async original => ({
   ...await original<typeof import("./lib/bridgething")>(),
@@ -126,6 +136,54 @@ describe("app connection recovery", () => {
     expect(server.connect).toHaveBeenCalledOnce();
     expect(server.disconnect).not.toHaveBeenCalled();
     expect(JSON.parse(localStorage.getItem("carthing-ma-config-v1")!).remoteId).toBe("NEW-REMOTE-ID");
+  });
+
+  it("opens the phone prompt after a confirmed loss and does not reopen after dismissal in the same outage", async () => {
+    await mount();
+    await act(async () => { server.bluetooth(false); });
+    await advance(2100);
+    expect(screen.getByRole("dialog").textContent).toContain("Phone disconnected");
+    fireEvent.click(screen.getByRole("button", { name: "Close phone connection" }));
+    await advance(10_000);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Connect phone" }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(server.phoneConnect).not.toHaveBeenCalled();
+  });
+
+  it("routes dial input to paired phones without sending volume, play or preset commands", async () => {
+    await mount();
+    await act(async () => { server.bluetooth(false); });
+    await advance(2100);
+    fireEvent.click(screen.getByRole("button", { name: "Go to phone list" }));
+    server.command.mockClear();
+    await act(async () => { server.hardware.dialRight(); server.hardware.presetPress(1); server.hardware.presetLongPress(1); });
+    await act(async () => { server.hardware.dialPress(); });
+    expect(server.phoneConnect).toHaveBeenCalledExactlyOnceWith("AA:BB:CC:DD:EE:02");
+    expect(server.command).not.toHaveBeenCalled();
+    await act(async () => { server.hardware.back(); });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("does not suppress the next outage prompt after closing the panel while connected", async () => {
+    await mount();
+    await act(async () => { server.bluetooth(true); server.hardware.settings(); });
+    fireEvent.click(screen.getByRole("button", { name: "Phones" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close phone connection" }));
+    await act(async () => { server.hardware.back(); server.bluetooth(false); });
+    await advance(2100);
+    expect(screen.getByRole("dialog").textContent).toContain("Phone disconnected");
+  });
+
+  it("shows missing phone audio without disconnecting MA or changing the selected player", async () => {
+    localStorage.setItem("carthing-ma-phone-volume-player-v1", "selected");
+    await mount();
+    await act(async () => { server.bluetooth(true); });
+    server.command.mockImplementation(async () => { respond(); return []; });
+    await advance(4000);
+    expect(screen.getByText("Phone audio player unavailable")).toBeTruthy();
+    expect(server.disconnect).not.toHaveBeenCalled();
+    expect(localStorage.getItem("carthing-ma-player-v1")).toBe("selected");
   });
 
   it("ignores a delayed recovery timer if the connection has already recovered", async () => {

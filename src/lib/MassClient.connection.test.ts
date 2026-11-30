@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MassClient } from "./MassClient";
+import { MassClient, UnsupportedCommandError } from "./MassClient";
 
 type Frame = { connectionId: string; frame: { type: string; data: string } };
 const bridge = vi.hoisted(() => ({
@@ -89,6 +89,15 @@ describe("connection liveness", () => {
     expect(await probe).toBe(true);
   });
 
+  it("preserves the structured unsupported-command error on the native protocol", async () => {
+    await connected(false);
+    const result = client.command("ai_radio/status");
+    const rejected = expect(result).rejects.toBeInstanceOf(UnsupportedCommandError);
+    const frame = sentFrame();
+    message({ message_id: frame.message_id, error_code: 12, details: "Invalid command: ai_radio/status" });
+    await rejected;
+  });
+
   it.each([true, false])("treats a server error reply as responsive, HA=%s", async ha => {
     await connected(ha);
     const probe = client.probeConnection();
@@ -131,6 +140,51 @@ describe("connection liveness", () => {
 });
 
 describe("cancelled BridgeThing sockets", () => {
+  it.each([true, false])("allows a delayed phone socket to open after twelve seconds, HA=%s", async ha => {
+    vi.useFakeTimers();
+    let finish!: (value: unknown) => void;
+    bridge.open.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    let settled = false;
+    const flight = client.connect("https://example.invalid", ha ? "test-token" : undefined, ha ? "homeassistant" : "bridgething");
+    void flight.then(() => { settled = true; }, () => { settled = true; });
+    await vi.waitFor(() => expect(bridge.open).toHaveBeenCalledOnce());
+    expect(bridge.open.mock.calls[0][1]).toEqual({ timeoutMs: 25_000 });
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(settled).toBe(false);
+    expect(bridge.close).not.toHaveBeenCalled();
+    finish({ ok: true, response: {} });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.isConnected()).toBe(true);
+    message(ha ? { type: "auth_ok" } : { server_id: "test", server_version: "2.10.13" });
+    await flight;
+    expect(client.isConnected()).toBe(true);
+    expect(bridge.close).not.toHaveBeenCalled();
+  });
+
+  it.each([[true, 45_000], [false, 30_000]] as const)("bounds a stalled phone-backed startup, HA=%s", async (ha, limit) => {
+    vi.useFakeTimers();
+    let finish!: (value: unknown) => void;
+    bridge.open.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const started = Date.now();
+    let settled = false;
+    const flight = client.connect("https://example.invalid", ha ? "test-token" : undefined, ha ? "homeassistant" : "bridgething");
+    void flight.then(() => { settled = true; }, () => { settled = true; });
+    const rejected = expect(flight).rejects.toThrow("did not respond");
+    await vi.waitFor(() => expect(bridge.open).toHaveBeenCalledOnce());
+    const oldId = connectionId();
+    await vi.advanceTimersByTimeAsync(limit - (Date.now() - started) - 1);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await rejected;
+    expect(client.isConnected()).toBe(false);
+    finish({ ok: true, response: {} });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bridge.close).toHaveBeenCalledOnce();
+    expect(bridge.close.mock.calls[0][0].connectionId).toBe(oldId);
+    expect(bridge.dispose).toHaveBeenCalledOnce();
+    expect(bridge.messages.size).toBe(0);
+  });
+
   it("does not open a remote socket after immediate cancellation during SDK loading", async () => {
     const flight = client.connect("https://example.invalid", undefined, "bridgething");
     const rejected = expect(flight).rejects.toThrow("Connection replaced");

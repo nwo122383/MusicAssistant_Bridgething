@@ -2,7 +2,7 @@ package com.carthing.phoneplayer
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.*
@@ -149,23 +149,34 @@ private class HaRpc(client: OkHttpClient, origin: String, private val token: Str
 }
 
 private class NativeSendspinSocket private constructor(client: OkHttpClient, request: Request) : SendspinTransport {
-    private val frames = Channel<Frame>(64)
+    private val frames = PhoneAudioInbox()
     private val opened = CompletableDeferred<Unit>()
-    override val inbound get() = frames
+    override val inbound get() = frames.inbound
     private val socket = client.newWebSocket(request, object : WebSocketListener() {
         override fun onOpen(ws: WebSocket, response: Response) { opened.complete(Unit) }
         override fun onMessage(ws: WebSocket, text: String) {
-            if (text.length > 65_536 || !frames.trySend(Frame.Text(text)).isSuccess) overflow(ws)
+            receive(ws, Frame.Text(text))
         }
         override fun onMessage(ws: WebSocket, bytes: ByteString) {
-            if (bytes.size > 2_097_152 || !frames.trySend(Frame.Binary(bytes.toByteArray())).isSuccess) overflow(ws)
+            if (bytes.size > 2_097_152) {
+                failed(IOException("Phone audio message exceeded its limit"))
+                ws.cancel()
+            } else receive(ws, Frame.Binary(bytes.toByteArray()))
         }
         override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) { failed(IOException("Phone audio connection failed")) }
         override fun onClosed(ws: WebSocket, code: Int, reason: String) { failed(IOException("Phone audio disconnected")) }
         override fun onClosing(ws: WebSocket, code: Int, reason: String) { ws.close(code, null); failed(IOException("Phone audio disconnected")) }
     })
-    private fun overflow(ws: WebSocket) { failed(IOException("Phone audio buffer exceeded its limit")); ws.cancel() }
-    private fun failed(error: Throwable) { opened.completeExceptionally(error); frames.close(error) }
+    private fun receive(ws: WebSocket, frame: Frame) {
+        try {
+            // OkHttp invokes this on its socket reader, never the Android UI thread.
+            runBlocking { frames.accept(frame) }
+        } catch (_: Exception) {
+            failed(IOException("Phone audio receiver stalled or rejected a message"))
+            ws.cancel()
+        }
+    }
+    private fun failed(error: Throwable) { opened.completeExceptionally(error); frames.fail(error) }
     override suspend fun send(frame: Frame) {
         val sent = when (frame) {
             is Frame.Text -> socket.send(frame.text)
@@ -173,7 +184,7 @@ private class NativeSendspinSocket private constructor(client: OkHttpClient, req
         }
         check(sent) { "Phone audio connection is closed" }
     }
-    override suspend fun close() { frames.close(); socket.close(1000, null) }
+    override suspend fun close() { frames.cancel(); socket.close(1000, null) }
     companion object {
         suspend fun open(client: OkHttpClient, request: Request): SendspinTransport {
             val transport = NativeSendspinSocket(client, request)

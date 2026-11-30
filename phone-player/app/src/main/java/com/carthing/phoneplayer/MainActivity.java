@@ -85,8 +85,27 @@ public final class MainActivity extends Activity {
     private void refreshStatus() {
         if (status == null) return;
         status.setText(preferences.getString("status", "Ready") + "\nAutomatic startup: " +
-            (preferences.getBoolean("automatic", false) ? "Enabled" : "Off") + "\n" +
+            automaticStartupStatus() + "\n" +
             (preferences.getBoolean("phone_ready", false) ? "Speaker: Available" : "Speaker: Not ready"));
+    }
+
+    private String automaticStartupStatus() {
+        if (!preferences.getBoolean("automatic", false)) return "Off";
+        if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) return "Permission required";
+        String address = preferences.getString("address", "");
+        if (address.isEmpty()) return "Authorization required";
+        CompanionDeviceManager manager = getSystemService(CompanionDeviceManager.class);
+        if (manager == null) return "Unavailable";
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                int id = preferences.getInt("association", -1);
+                boolean exists = manager.getMyAssociations().stream().anyMatch(info -> info.getId() == id &&
+                    info.getDeviceMacAddress() != null && info.getDeviceMacAddress().toString().equalsIgnoreCase(address));
+                return exists ? "Enabled" : "Authorization required";
+            }
+            return manager.getAssociations().stream().anyMatch(address::equalsIgnoreCase) ? "Enabled" : "Authorization required";
+        } catch (SecurityException error) { return "Permission required"; }
+        catch (RuntimeException error) { return "Unavailable"; }
     }
 
     private void saveName() {

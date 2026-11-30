@@ -4,6 +4,7 @@ import android.companion.DevicePresenceEvent;
 
 final class PresenceTracker {
     private boolean bluetooth, ble;
+    private Boolean reported;
 
     Boolean update(int event) {
         switch (event) {
@@ -13,6 +14,9 @@ final class PresenceTracker {
             case DevicePresenceEvent.EVENT_BLE_DISAPPEARED: ble = false; break;
             default: return null;
         }
-        return bluetooth || ble;
+        boolean nearby = bluetooth || ble;
+        if (reported != null && reported == nearby) return null;
+        reported = nearby;
+        return nearby;
     }
 }

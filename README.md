@@ -12,9 +12,9 @@ A Music Assistant controller for Spotify Car Thing running BridgeThing.
 
 **Latest stable release: 0.1.7.** [Stable upgrade notes](docs/releases/v0.1.7.md).
 
-**Opt-in beta: 0.1.8-beta.1**, with the optional **CarThing Phone Player
-0.2.0-beta.1** Android APK. [Beta downloads](https://github.com/nwo122383/MusicAssistant_Bridgething/releases/tag/v0.1.8-beta.1)
-and [beta setup, changes, and known limitations](docs/releases/v0.1.8-beta.1.md).
+**Opt-in beta: 0.1.8-beta.2**, with the optional **CarThing Phone Player
+0.2.0-beta.2** Android APK. [Beta downloads](https://github.com/nwo122383/MusicAssistant_Bridgething/releases/tag/v0.1.8-beta.2)
+and [beta setup, changes, and known limitations](docs/releases/v0.1.8-beta.2.md).
 The normal BridgeThing store source stays on stable 0.1.7; updating the source
 does not opt you into this beta.
 
@@ -87,7 +87,7 @@ WebRTC control does not, by itself, register the phone as a speaker.
 
 ### Home Assistant / Nabu Casa
 
-In **0.1.8-beta.1**, choose **Home Assistant / Nabu Casa**, enter your remote HA
+In the **beta**, choose **Home Assistant / Nabu Casa**, enter your remote HA
 HTTPS URL, and press **Sign in to Home Assistant**. Sign in with your HA account
 on HA's own page, then return to BridgeThing. The app saves renewable credentials;
 you do not need to create a token manually. The **Advanced access token** option
@@ -163,6 +163,34 @@ Group volume over Home Assistant/Nabu Casa uses MA ingress, as the group editor
 does, so that route needs the MA add-on and HA ingress access. Ordinary standalone
 HA volume and the configured Android phone-volume route remain unchanged.
 
+## Phone Connection Recovery (Beta)
+
+On phone-backed connection paths, the app shows a phone prompt after a confirmed
+disconnect. Choose **Go to phone list** in the prompt, **Connect phone** in the
+status bar, or **Setup > Phones** to select an already paired phone. Touch a row,
+or turn the dial and press it. The list uses a full-screen phone/status layout;
+one connect request is sent, with a 75-second waiting window matching the stock
+Spotify workflow. **Back** closes the
+picker; dismissing it does not stop automatic reconnection. The picker never
+forgets devices, resets Bluetooth or selects a phone automatically.
+
+The app waits for BridgeThing's companion channel before reconnecting MA. A
+Bluetooth link alone is not treated as ready. Separate status messages identify
+a disconnected phone, an unavailable MA server, and an unavailable phone audio
+player. **Retry MA** retries the saved server connection; **Players** opens player
+selection without silently redirecting music to another speaker. The phone's
+audio app must still provide the configured player. This cannot override Android
+background restrictions or turn on Bluetooth on the phone.
+
+This is a recovery interface, not a fix for BridgeThing's underlying Bluetooth
+transport. In a live Android Bluetooth-toggle test, both the original Spotify
+phone-list operation and MA's equivalent operation failed to restore the
+companion connection. If the request times out, select this Car Thing and tap
+**Connect in the BridgeThing phone app**; merely leaving that app open may not
+initiate the Android connection. Do not forget/re-pair devices as a routine retry.
+
+These controls are included in 0.1.8-beta.2, not the stable store release.
+
 ## Fullscreen Player
 
 Tap the small **expand icon** at the top-right of Now Playing to hide the bottom
@@ -174,7 +202,20 @@ tabs. Playback continues. The normal layout and its size preferences are unchang
 
 Configure MA's AI Radio plugin, its AI/speech engines, and saved shows in MA
 first. Then open Library > AI Radio on the Car Thing and play a show on the
-selected player. Switching an already-running show asks for confirmation.
+selected player. On older MA servers, switching an already-running show asks for
+confirmation. Newer servers play shows as normal radio items on the selected
+player's resolved queue; replacing a show follows normal queue playback behavior.
+
+The compatibility update in 0.1.8-beta.2 uses a read-only status
+request to distinguish the APIs, not a guessed server-version cutoff. It changes
+methods only when MA explicitly reports that the old command is unsupported.
+Timeouts, permission errors and failed playback requests never trigger a second
+start through another method. Home Assistant connections resolve the native MA
+queue before starting newer shows. No new login, helper app or firmware is needed.
+The newer API path is regression-tested with simulated server responses; live
+verification on a server exposing that API is still pending. This source update
+is not automatically installed on existing devices or included in the stable
+store version.
 
 Show creation and host editing remain in Music Assistant. This tab is not a
 replacement for configuring the plugin on the server.
@@ -199,7 +240,7 @@ waits for it rather than silently playing through a home speaker.
 
 ### Optional Android Helper: Beta
 
-The [0.2.0-beta.1 phone player](phone-player/README.md) owns a native Sendspin
+The [0.2.0-beta.2 phone player](phone-player/README.md) owns a native Sendspin
 receiver. It does **not** require the official MA Android app, a PC relay, or an
 additional server component. It is a separate Android APK, not part of the
 BridgeThing webapp ZIP, and is unnecessary for controlling home speakers.
@@ -221,7 +262,12 @@ multiple phone screens before each drive. Screen-off playback and stable player
 identity have been tested, but **consistent sub-minute cold startup is not
 established**, and brief audio-buffer gaps remain under investigation. Force
 stopping an app or Android background restrictions can prevent automatic startup.
-Read the [beta limitations and verification](docs/releases/v0.1.8-beta.1.md)
+If the helper shows **Authorization required**, select your Car Thing and use
+**Enable automatic startup** again. A saved setting alone does not mean Android
+still authorizes automatic startup. BridgeThing and the helper have separate
+device associations. If the phone appears twice in Players, choose the native
+Sendspin entry with the smartphone-volume control, not the older HA alias.
+Read the [beta limitations and verification](docs/releases/v0.1.8-beta.2.md)
 before relying on this experimental car setup.
 
 Stable 0.1.7 did not publish an APK. Its earlier helper source depended on the

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MassClient } from "./MassClient";
 import { BridgethingClient } from "@bridgething/client";
 
@@ -24,6 +24,7 @@ function setup() {
   });
   return { client, internals, command: internals.haMassCommand.bind(client) };
 }
+afterEach(() => vi.useRealTimers());
 beforeEach(async () => {
   await import("@bridgething/client");
   expect(new BridgethingClient().net.fetch).toBe(bridge.fetch);
@@ -32,6 +33,56 @@ beforeEach(async () => {
 });
 
 describe("HA ingress connection lifecycle", () => {
+  it.each(["players/get", "players/all", "player_queues/get", "player_queues/all", "player_queues/items"])("retries one failed companion status read: %s", async name => {
+    vi.useFakeTimers();
+    const { command } = setup();
+    bridge.fetch.mockResolvedValueOnce({ ok: false });
+    const result = command(name);
+    await vi.runAllTimersAsync();
+    await expect(result).resolves.toEqual({});
+    expect(bridge.fetch).toHaveBeenCalledTimes(2);
+    expect(bridge.close).toHaveBeenCalledTimes(2);
+    expect(bridge.fetch.mock.calls.map(([request]) => JSON.parse(new TextDecoder().decode(request.request.body)).command)).toEqual([name, name]);
+  });
+
+  it("bounds a failed status read to two attempts", async () => {
+    vi.useFakeTimers();
+    const { command } = setup();
+    bridge.fetch.mockResolvedValue({ ok: false });
+    const expected = expect(command("players/get")).rejects.toThrow("request failed");
+    await vi.runAllTimersAsync();
+    await expected;
+    expect(bridge.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["players/cmd/play", "players/cmd/next", "players/cmd/volume_set", "player_queues/play_media", "player_queues/play_index", "players/cmd/set_members", "ai_radio/start"])("never replays an ambiguous action: %s", async name => {
+    const { command } = setup();
+    bridge.fetch.mockResolvedValueOnce({ ok: false });
+    await expect(command(name)).rejects.toThrow("request failed");
+    expect(bridge.fetch).toHaveBeenCalledOnce();
+  });
+
+  it("does not retry a status read after the connection changes during backoff", async () => {
+    vi.useFakeTimers();
+    const { client, command } = setup();
+    bridge.fetch.mockResolvedValueOnce({ ok: false });
+    const result = command("players/get");
+    const expected = expect(result).rejects.toThrow("connection changed");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bridge.fetch).toHaveBeenCalledOnce();
+    client.disconnect();
+    await vi.runAllTimersAsync();
+    await expected;
+    expect(bridge.fetch).toHaveBeenCalledOnce();
+  });
+
+  it.each([400, 401, 403, 404, 500])("does not retry an explicit server response (%s)", async status => {
+    const { command } = setup();
+    bridge.fetch.mockResolvedValueOnce({ ok: true, response: { response: { status, body: new Uint8Array() } } });
+    await expect(command("players/get")).rejects.toThrow();
+    expect(bridge.fetch).toHaveBeenCalledOnce();
+  });
+
   it("shares session renewal between concurrent MA requests", async () => {
     const { internals, command } = setup();
     const [first, second] = await Promise.all([internals.ensureHaIngress(), internals.ensureHaIngress()]);

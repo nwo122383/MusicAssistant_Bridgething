@@ -4,8 +4,8 @@ The Car Thing controller and the Android phone player have separate connections.
 Recovering control must not restart working audio, change the selected speaker,
 create a new phone identity, or replay the last playback command.
 
-These behaviors are available in the opt-in 0.1.8-beta.1 ZIP and optional
-0.2.0-beta.1 APK. The normal store catalog remains on stable 0.1.7.
+These behaviors are available in the opt-in 0.1.8-beta.2 ZIP and optional
+0.2.0-beta.2 APK. The normal store catalog remains on stable 0.1.7.
 
 ## Controller Behavior
 
@@ -26,8 +26,24 @@ These behaviors are available in the opt-in 0.1.8-beta.1 ZIP and optional
 - Verified HA phone-player startup can load the selected phone and its queue
   before loading the wider home-speaker list.
 
+The beta-2 controller also retries one explicit companion transport
+failure for `players/all`, `players/get`, `player_queues/all`, `player_queues/get`
+and `player_queues/items`, after a 500ms backoff. A changed connection cancels
+that retry. Explicit server errors, invalid responses and all playback, volume,
+grouping and other write commands are not replayed. This avoids making one
+transient status-read failure immediately look like a lost phone; repeated
+failures still surface. This change is included in the beta-2 ZIP.
+
 An HA ping proves HA control connectivity, not every MA provider or audio player.
 Ingress and actual player availability are checked separately.
+
+The beta-2 controller gives a phone-backed WebSocket open up to 25 seconds
+instead of cancelling at 12 seconds. Overall HA initialization remains bounded
+at 45 seconds and native MA-through-BridgeThing at 30 seconds; direct LAN and
+WebRTC retain their existing limits. Successful opens complete immediately,
+not after those deadlines. Cancellation and late-result cleanup still apply.
+These client budgets do not override BridgeThing's own transport timeouts or
+prove consistent startup speed on a cellular connection.
 
 ## Native Phone Audio Lifetime
 
@@ -97,3 +113,50 @@ during the seven-minute check; it is not claimed fixed by this helper change.
 Before stable release, repeat real power-on, out-of-range return, longer
 screen-off driving, cellular handoffs, and car-audio routing. Confirm the same
 phone remains selected and no home speaker receives unintended playback.
+
+## Receiver Backpressure (Beta 2)
+
+These changes are in the 0.2.0-beta.2 helper (version code 5). Updates retain
+the existing signing identity and app data.
+The native HA audio adapter now waits for space in its bounded 64-message
+handoff instead of disconnecting immediately when a startup burst fills it.
+The socket reader applies backpressure without blocking the Android UI thread,
+increasing the player's configured audio buffer, or dropping audio/control
+messages. A continuously blocked handoff fails after 10 seconds so a genuinely
+stalled receiver can reconnect. Message-size limits remain unchanged; stopping
+the receiver cancels the handoff and releases a waiting socket reader.
+
+Five regression tests cover burst backpressure and ordering, bounded timeout,
+shutdown, oversized messages, and mixed audio/control delivery.
+
+## Idle-Receiver Recovery (Beta 2)
+
+A receiver idle for at least 20 seconds checks the exact phone player's MA
+state. Two positive playing responses at least five seconds apart can reconnect
+only the native audio transport. The check does not issue a play command, replay
+a library item, change speakers, or discard identity/credentials. A paused,
+missing, unavailable or different player is not evidence to restart.
+
+Buffering, active playback, an interruption hold, call/communication mode, or
+other active media suppress the check. Any intervening receiver activity clears
+the pending confirmation; a stale server reply cannot restart a replacement
+stream. Failed requests back off rather than count as confirmation. Restarts
+are separated by at least one minute and limited to two per five-minute window.
+Six policy tests cover timing, negative/failed responses, interruption resets,
+and rate limits. These guards are not a proven fix for all silent-audio cases,
+and deliberately do not override an audio-focus or disconnected-output hold.
+
+The helper now checks its actual Android companion-device association before
+displaying automatic startup as enabled. A saved preference alone is not enough.
+If it shows **Authorization required**, select the intended Car Thing, press
+**Enable automatic startup**, and approve Android's association prompt. The
+BridgeThing app and the phone-player helper have separate associations.
+
+On Android API 36 and later, the helper uses the detailed presence-event API
+instead of also handling legacy callbacks. Earlier Android versions retain
+their supported callback path. Duplicate combined Bluetooth/BLE states do not
+repeatedly start the receiver or reset its departure grace period.
+
+The helper build and all 39 helper unit tests pass. Real cold-start,
+cellular, and silent-playback recovery validation remains separate from these
+unit tests; none of this fixes BridgeThing's underlying Bluetooth transport.

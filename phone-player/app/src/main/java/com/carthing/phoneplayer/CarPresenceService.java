@@ -29,11 +29,12 @@ public final class CarPresenceService extends CompanionDeviceService {
         if (Build.VERSION.SDK_INT < 36) return;
         if (event.getAssociationId() != getSharedPreferences("player", MODE_PRIVATE).getInt("association", -1)) return;
         Boolean nearby = presence.update(event.getEvent());
+        if (nearby != null) Log.i("CarThingPhonePlayer", "Car presence changed: present=" + nearby + " event=" + event.getEvent());
         if (Boolean.TRUE.equals(nearby)) appeared();
         else if (Boolean.FALSE.equals(nearby)) disappeared();
     }
-    @Override public void onDeviceAppeared(AssociationInfo info) { if (Build.VERSION.SDK_INT >= 33 && info.getId() == getSharedPreferences("player", MODE_PRIVATE).getInt("association", -1)) appeared(); }
-    @Override public void onDeviceDisappeared(AssociationInfo info) { if (Build.VERSION.SDK_INT >= 33 && info.getId() == getSharedPreferences("player", MODE_PRIVATE).getInt("association", -1)) disappeared(); }
-    @Override public void onDeviceAppeared(String address) { if (address.equals(getSharedPreferences("player", MODE_PRIVATE).getString("address", ""))) appeared(); }
-    @Override public void onDeviceDisappeared(String address) { if (address.equals(getSharedPreferences("player", MODE_PRIVATE).getString("address", ""))) disappeared(); }
+    @Override public void onDeviceAppeared(AssociationInfo info) { if (Build.VERSION.SDK_INT >= 33 && Build.VERSION.SDK_INT < 36 && info.getId() == getSharedPreferences("player", MODE_PRIVATE).getInt("association", -1)) appeared(); }
+    @Override public void onDeviceDisappeared(AssociationInfo info) { if (Build.VERSION.SDK_INT >= 33 && Build.VERSION.SDK_INT < 36 && info.getId() == getSharedPreferences("player", MODE_PRIVATE).getInt("association", -1)) disappeared(); }
+    @Override public void onDeviceAppeared(String address) { if (Build.VERSION.SDK_INT < 33 && address.equals(getSharedPreferences("player", MODE_PRIVATE).getString("address", ""))) appeared(); }
+    @Override public void onDeviceDisappeared(String address) { if (Build.VERSION.SDK_INT < 33 && address.equals(getSharedPreferences("player", MODE_PRIVATE).getString("address", ""))) disappeared(); }
 }
